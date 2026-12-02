@@ -1,0 +1,41 @@
+name: verify-release
+
+on:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: download release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || '' }}
+        run: |
+          set -euo pipefail
+          tag="${TAG:-$(gh release list -R "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName')}"
+          [ -n "$tag" ] || { echo "no release to verify"; exit 0; }
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          mkdir -p dl
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" -D dl \
+            --pattern 'Gnomicide.exe' --pattern 'Gnomicide-*.zip' --pattern 'SHA256SUMS'
+          ls -l dl
+      - name: verify checksums
+        run: cd dl && sha256sum -c SHA256SUMS
+      - name: verify addon zip
+        run: |
+          python3 - <<'PY'
+          import glob, zipfile
+          zips = glob.glob('dl/Gnomicide-*.zip')
+          assert zips, 'addon zip missing'
+          names = zipfile.ZipFile(zips[0]).namelist()
+          assert 'Gnomicide/Gnomicide.toc' in names, 'addon toc missing from zip'
+          bad = [n for n in names if n.lower().endswith(('.exe', '.dll', '.cmd', '.bat', '.ps1', '.sh'))]
+          assert not bad, f'addon zip contains binaries/scripts: {bad}'
+          print(f'zip ok: {len(names)} entries')
+          PY
